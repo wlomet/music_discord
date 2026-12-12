@@ -4,7 +4,8 @@
 # Install on macOS: brew install ffmpeg
 # Install on Windows: https://ffmpeg.org/download.html
 discord.py[voice]>=2.3.0
-yt-dlp>=2024.1.1
+# [default] installs yt-dlp-ejs, the YouTube JS challenge solver (needs deno on PATH)
+yt-dlp[default]>=2026.12.06
 fastapi>=0.111.0
 uvicorn[standard]>=0.29.0
 python-dotenv>=1.0.0

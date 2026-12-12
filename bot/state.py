@@ -28,8 +28,8 @@ current_track: Optional[dict] = None
 # Per-guild queues — list of {id, title, url, duration}
 music_queues: defaultdict = defaultdict(list)
 
-# Per-guild last activity timestamp — guild_id -> datetime (updated when music plays)
-last_activity: dict = {}  # used for auto-disconnect when idle for 2+ minutes
+# Per-guild last activity timestamp — guild_id -> datetime (updated when playback ends or bot connects)
+last_activity: dict = {}  # used for auto-disconnect after the idle timeout
 
 # Background tasks tracking
 inactivity_task_started: bool = False  # flag to ensure we only start the task once

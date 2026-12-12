@@ -8,6 +8,7 @@ Run via main.py (not directly).
 import asyncio
 import logging
 import os
+import tempfile
 import uuid
 from datetime import datetime
 
@@ -38,36 +39,42 @@ _COOKIES = os.path.join(os.path.dirname(__file__), "cookies.txt")
 if os.path.isfile(_COOKIES):
     _YTDL_OPTIONS["cookies"] = _COOKIES
 
+_DOWNLOAD_DIR = os.path.join(tempfile.gettempdir(), "music_discord")
 _FFMPEG_OPTIONS: dict = {
-    "before_options": "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
     "options": '-vn -filter:a "volume=0.5"',
 }
 
 
 # ── YTDLSource ─────────────────────────────────────────────────────────────────
 class YTDLSource(discord.PCMVolumeTransformer):
-    def __init__(self, source, *, data: dict, volume: float = 0.5):
+    def __init__(self, source, *, data: dict, path: str, volume: float = 0.5):
         super().__init__(source, volume)
         self.data = data
+        self.path = path
         self.title: str = data.get("title", "Unknown")
         self.url: str = data.get("webpage_url") or data.get("url", "")
         self.duration: int = data.get("duration") or 0
 
     @classmethod
-    async def from_url(
-        cls, url: str, *, loop=None, stream: bool = True
-    ) -> "YTDLSource | None":
-        ytdl = yt_dlp.YoutubeDL(_YTDL_OPTIONS)
+    async def from_url(cls, url: str, *, loop=None) -> "YTDLSource | None":
+        os.makedirs(_DOWNLOAD_DIR, exist_ok=True)
+        opts = {
+            **_YTDL_OPTIONS,
+            "noplaylist": True,
+            "outtmpl": os.path.join(_DOWNLOAD_DIR, f"{uuid.uuid4()}.%(ext)s"),
+        }
+        ytdl = yt_dlp.YoutubeDL(opts)
         loop = loop or asyncio.get_event_loop()
         try:
+            # YouTube returns 403 to FFmpeg's direct requests, so yt-dlp downloads the file.
             data = await loop.run_in_executor(
-                None, lambda: ytdl.extract_info(url, download=not stream)
+                None, lambda: ytdl.extract_info(url, download=True)
             )
             if "entries" in data:
                 data = data["entries"][0]
-            filename = data["url"] if stream else ytdl.prepare_filename(data)
-            source = discord.FFmpegPCMAudio(filename, **_FFMPEG_OPTIONS)
-            return cls(source, data=data)
+            path = ytdl.prepare_filename(data)
+            source = discord.FFmpegPCMAudio(path, **_FFMPEG_OPTIONS)
+            return cls(source, data=data, path=path)
         except Exception as exc:
             logger.error("Extraction error: %s", exc)
             return None
@@ -145,6 +152,7 @@ async def _play_next(guild_id: int, text_channel) -> None:
     """Pop the next entry from the guild queue and start playback."""
     if not state.music_queues[guild_id]:
         state.current_track = None
+        state.last_activity[guild_id] = datetime.utcnow()
         logger.info("Queue empty — playback finished for guild %s", guild_id)
         return
 
@@ -156,7 +164,7 @@ async def _play_next(guild_id: int, text_channel) -> None:
     entry = state.music_queues[guild_id].pop(0)
 
     try:
-        player = await YTDLSource.from_url(entry["url"], loop=asyncio.get_event_loop(), stream=True)
+        player = await YTDLSource.from_url(entry["url"], loop=asyncio.get_event_loop())
         if not player:
             logger.warning("Could not load track %s, skipping.", entry["title"])
             await _play_next(guild_id, text_channel)
@@ -180,6 +188,10 @@ async def _play_next(guild_id: int, text_channel) -> None:
         def _after(error: Exception | None) -> None:
             if error:
                 logger.error("Playback error: %s", error)
+            try:
+                os.remove(player.path)
+            except OSError:
+                pass
             elapsed = int((datetime.utcnow() - started_at).total_seconds())
             state.stats["total_seconds"] += min(elapsed, player.duration or elapsed)
             asyncio.run_coroutine_threadsafe(
@@ -203,8 +215,8 @@ async def _play_next(guild_id: int, text_channel) -> None:
 
 # ── Auto-disconnect on inactivity ─────────────────────────────────────────────
 async def _check_inactivity() -> None:
-    """Background task: disconnect bots idle for 2+ minutes without music/queue."""
-    INACTIVITY_TIMEOUT = 120  # 2 minutes in seconds
+    """Background task: disconnect bots idle for 5+ minutes without music/queue."""
+    INACTIVITY_TIMEOUT = 300  # 5 minutes in seconds
     CHECK_INTERVAL = 30  # Check every 30 seconds
     
     while True:
@@ -241,7 +253,7 @@ async def _check_inactivity() -> None:
                         text_channel = state.text_channels.get(gid)
                         if text_channel:
                             try:
-                                await text_channel.send("👋 Bot disconnected (idle for 2 minutes)")
+                                await text_channel.send(f"👋 Bot disconnected (idle for {INACTIVITY_TIMEOUT // 60} minutes)")
                             except Exception as e:
                                 logger.error(f"Failed to send goodbye message: {e}")
                         
@@ -321,6 +333,7 @@ async def join(interaction: discord.Interaction):
     try:
         await channel.connect()
         state.active_guild_id = interaction.guild.id
+        state.last_activity[interaction.guild.id] = datetime.utcnow()
         # Store the text channel where the command was issued for notifications
         state.text_channels[interaction.guild.id] = interaction.channel
         await interaction.followup.send(f"✅ Connected to **{channel.name}**")
@@ -345,6 +358,7 @@ async def play(interaction: discord.Interaction, url: str):
             await interaction.user.voice.channel.connect()
             vc = interaction.guild.voice_client
             state.active_guild_id = guild_id
+            state.last_activity[guild_id] = datetime.utcnow()
         except Exception as exc:
             await interaction.followup.send(f"❌ Connection error: {exc}")
             return
