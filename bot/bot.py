@@ -27,9 +27,6 @@ _YTDL_OPTIONS: dict = {
     "extractflat": False,
     "socket_timeout": 30,
     "retries": 3,
-    "extractor_args": {
-        "youtube": {"player_client": ["android", "web"]}
-    },
     "user_agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
@@ -90,7 +87,8 @@ class YTDLSource(discord.PCMVolumeTransformer):
                         "id": str(uuid.uuid4()),
                         "url": (
                             e.get("url")
-                            or f"https://www.youtube.com/watch?v={e['id']}"
+                            if str(e.get("url") or "").startswith("http")
+                            else f"https://www.youtube.com/watch?v={e['id']}"
                         ),
                         "title": e.get("title", "Unknown"),
                         "duration": e.get("duration") or 0,
